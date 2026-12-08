@@ -1,0 +1,11 @@
+node_modules
+.next
+out
+.env
+.env.local
+.env*.local
+*.log
+.data
+demo-assets
+.DS_Store
+tsconfig.tsbuildinfo
