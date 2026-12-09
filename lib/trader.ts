@@ -6,7 +6,7 @@ import { writeMemo } from "./memo";
 import { assess, type Assessment, type RiskInput } from "./risk";
 import { evaluateEntry, evaluateExit, policyFromEnv, type Decision, type Policy } from "./policy";
 import { appendLog, type LogEntry } from "./journal";
-import { buildSwap, connection, quoteBuy, solBalance, solUsd, TradeError, type Quote } from "./trade";
+import { buildSwap, connection, mintDecimals, quoteBuy, solBalance, solUsd, TradeError, type Quote } from "./trade";
 import { getCoin } from "./coingecko";
 import { resolveMode } from "./mode";
 import type { TokenBundle } from "./types";
@@ -227,7 +227,7 @@ async function executeBuy(
   assessment: Assessment,
   costUsd: number,
 ): Promise<void> {
-  const decimals = await tokenDecimals(bundle.mint!);
+  const decimals = await mintDecimals(bundle.mint!);
   const amount = Number(quote.outAmount) / 10 ** decimals;
 
   if (MODE !== "live") {
@@ -287,21 +287,5 @@ async function markPositions(state: AgentState, usd: number | null, policy: Poli
     state.positions = state.positions.filter((x) => x.id !== p.id);
     await saveState(state);
     await appendLog({ kind: "sell", symbol: p.symbol, mint: p.mint, title: "Closed " + p.symbol, detail: verdict.reason ?? "Closed by policy.", factIds: ["F1"], gateIds: [], signature: null, mode: p.mode });
-  }
-}
-
-/** Decimals come from Jupiter's token index so amounts are never scaled by guesswork. */
-async function tokenDecimals(mint: string): Promise<number> {
-  try {
-    const res = await fetch("https://lite-api.jup.ag/tokens/v2/search?query=" + encodeURIComponent(mint), {
-      headers: { accept: "application/json" },
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (!res.ok) return 6;
-    const rows = (await res.json()) as { id?: string; decimals?: number }[];
-    const hit = rows.find((r) => r.id === mint);
-    return typeof hit?.decimals === "number" ? hit.decimals : 6;
-  } catch {
-    return 6;
   }
 }

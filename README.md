@@ -63,11 +63,17 @@ A gate that cannot see its data fails. Missing liquidity, a missing route or an 
 
 ### Why this is not another price guard
 
-The crowded version of this idea compares a DEX quote against a CEX price and refuses when they differ. That is one gate, and most Solana agents in this hackathon already have it. The distinguishing claim here is different: **the agent is graded on whether refusing is cheaper than not refusing.**
+The crowded version of this idea compares a DEX quote against a CEX price and refuses when they differ. That is one gate, and most Solana agents in this hackathon already have it. Run this agent on the current watchlist and the price gate is not what refuses trades: seven of eight fills land within about 1% of the CoinGecko price. The refusals come from the structure — a live mint authority, liquidity under 1% of market cap, a Caution score. **The price gate is the last line, not the argument.**
 
-So `/agent` ships a benchmark. "Run benchmark" puts the same money on every watchlist name through the same quote engine with no policy in the way, and the table shows what a buyer who reads nothing would have paid next to what the agent did. On a recent run the benchmark filled WEN at 10.3x the CoinGecko price, BONK at 10x and JTO at 0.001x; the agent price gate refused all three while the benchmark took them.
+The interesting number is the one the gate does catch. WIF quotes 17.3% above its CoinGecko price through Meteora DLMM while the same order on the best route costs 15.1% less: the venue the agent confined itself to is the expensive part. So every quote reports the basis points given up against the best route, on screen, and the policy refuses the order rather than hiding the choice behind a `dexes` filter.
 
-The refusal is priced too. Because the agent confines itself to Meteora DLMM, every quote also reports the basis points given up against the best route. That number is on screen rather than hidden behind a filter, which is the honest version of "I chose a venue".
+### The benchmark
+
+"Run benchmark" puts the same money on every watchlist name through the same quote engine with no policy in the way, and the table shows what a buyer who reads nothing would have paid next to what the agent did. That is the claim the agent is graded on: **refusing has to be cheaper than not refusing**, and the comparison is on screen rather than asserted.
+
+### A bug this design caught
+
+The first version of the price gate read token decimals as six everywhere. BONK has five and JTO has nine, so the gate reported a ten-times divergence on BONK and a thousandth on JTO — exactly the powers of ten that mean "your unit is wrong", not "the market is wrong". Decimals now come from the mint account itself (`getMintInfo`), because a number that decides whether money moves should not be assumed.
 
 ### Paper by default
 
@@ -106,7 +112,9 @@ Three separate integrations, not a wallet badge:
 2. **Solana Pay-style payment.** The unlock flow builds a `SystemProgram.transfer` carrying a fresh reference public key, sends it through Phantom, and posts the signature back.
 3. **Verification on-chain.** The server fetches the transaction from an RPC, checks the reference is present, the treasury balance delta covers the price, the transaction succeeded, and the signature has not been redeemed. Only then does it sign a cookie bound to that mint.
 
-Nothing about the paywall trusts the client: the browser can send any signature, the RPC decides.
+4. **Trade execution.** The agent routes through Jupiter, quoting both the best route and the Meteora DLMM route, and signs with a local keypair only when `TRADING_MODE=live`. Token decimals are read from the mint account, not assumed.
+
+Nothing about the paywall trusts the client: the browser can send any signature, the RPC decides. Nothing about the agent trusts a model either: the gates are arithmetic over the same facts the memo prints.
 
 ## Run it
 

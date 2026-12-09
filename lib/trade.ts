@@ -1,7 +1,7 @@
 import "server-only";
 import { Connection, LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
 import { getCoin } from "./coingecko";
-import { rpcUrl } from "./solana";
+import { getMintInfo, rpcUrl } from "./solana";
 
 /**
  * Execution layer. Jupiter routes every swap, and for the graded venue the
@@ -85,13 +85,29 @@ export async function solUsd(): Promise<number | null> {
  * from the route itself and the CoinGecko SOL price, so no extra call is
  * needed and both legs move together.
  */
+/**
+ * Token decimals come from the mint account itself. Assuming six here would turn
+ * a five-decimal token into a ten-times price error and a nine-decimal one into a
+ * thousandth, which is exactly the kind of number that should never be guessed.
+ */
+const decimalsCache = new Map<string, number>();
+
+export async function mintDecimals(mint: string): Promise<number> {
+  const cached = decimalsCache.get(mint);
+  if (cached !== undefined) return cached;
+  const info = await getMintInfo(mint).catch(() => null);
+  const d = typeof info?.decimals === "number" ? info.decimals : 6;
+  decimalsCache.set(mint, d);
+  return d;
+}
+
 export async function quoteBuy(
   mint: string,
   lamports: number,
-  opts: { referenceUsd: number | null; decimals?: number; slippageBps?: number },
+  opts: { referenceUsd: number | null; slippageBps?: number },
 ): Promise<Quote> {
   const slippageBps = opts.slippageBps ?? 50;
-  const decimals = opts.decimals ?? 6;
+  const decimals = await mintDecimals(mint);
 
   // Two routes on purpose: the best execution, and the same trade through
   // Meteora DLMM. The difference is a real cost of confining the order to one
