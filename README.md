@@ -9,7 +9,6 @@ Paste a ticker, a Solana mint or a Solscan link. Provenance reads the market and
 - **Stack:** Next.js 15 (App Router), TypeScript, `@solana/web3.js`, Jupiter, CoinGecko API (pro / Analyst).
 
 ![Report](docs/screenshots/report.png)
-![Fact ledger](docs/screenshots/ledger.png)
 ![Home](docs/screenshots/home.png)
 ![Agent console](docs/screenshots/agent.png)
 

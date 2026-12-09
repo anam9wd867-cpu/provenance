@@ -22,6 +22,12 @@ type Row = {
 };
 type Scan = { at: string; mode: string; solUsd: number | null; rows: Row[] };
 type Entry = { id: string; at: string; kind: string; symbol: string | null; title: string; detail: string; factIds: string[]; mode: string };
+/** Open the first refusal by default: that is the part worth reading. */
+function firstBlocked(scan: Scan): string | null {
+  const row = scan.rows.find((r) => r.decision.action !== "buy" && r.decision.gates.length > 0);
+  return row?.symbol ?? scan.rows[0]?.symbol ?? null;
+}
+
 /** Sub-cent prices need more decimals than a fixed-2 formatter gives them. */
 function fmtPrice(n: number): string {
   if (n >= 1) return n.toFixed(4);
@@ -60,6 +66,10 @@ export function AgentConsole({ autoRun }: { autoRun: boolean }) {
       setLog(body.log ?? []);
       setPositions(body.positions ?? []);
       setMode(body.mode ?? "paper");
+      if (body.lastScan) {
+        setScan((current) => current ?? body.lastScan);
+        setOpen((current) => current ?? firstBlocked(body.lastScan));
+      }
     }
   }, []);
 
@@ -71,6 +81,7 @@ export function AgentConsole({ autoRun }: { autoRun: boolean }) {
       const body = await res.json();
       if (!res.ok || !body.ok) throw new Error(body.error || "Cycle failed.");
       setScan(body.result);
+      setOpen((current) => current ?? firstBlocked(body.result));
       setLog(body.log ?? []);
       setMode(body.mode ?? "paper");
       const status = await fetch("/api/agent/status", { cache: "no-store" }).then((r) => r.json());

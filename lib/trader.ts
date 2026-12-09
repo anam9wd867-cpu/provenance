@@ -4,12 +4,13 @@ import bs58 from "bs58";
 import { buildBundle } from "./agent";
 import { writeMemo } from "./memo";
 import { assess, type Assessment, type RiskInput } from "./risk";
-import { DEFAULT_POLICY, evaluateEntry, evaluateExit, type Decision, type Policy } from "./policy";
+import { evaluateEntry, evaluateExit, policyFromEnv, type Decision, type Policy } from "./policy";
 import { appendLog, type LogEntry } from "./journal";
 import { buildSwap, connection, quoteBuy, solBalance, solUsd, TradeError, type Quote } from "./trade";
 import { getCoin } from "./coingecko";
 import { resolveMode } from "./mode";
 import type { TokenBundle } from "./types";
+import { loadState, saveState, type AgentState } from "./store";
 
 /**
  * The trading agent. One cycle reads the ledger, scores it, checks every gate,
@@ -21,23 +22,10 @@ export const WATCHLIST = ["JUP", "WIF", "BONK", "PYTH", "RAY", "ORCA", "JTO", "W
 export const MODE: "paper" | "live" = resolveMode(process.env.TRADING_MODE);
 /** In live mode the wallet is read from the configured keypair, never guessed. */
 export const AGENT_WALLET = (process.env.SOLANA_AGENT_WALLET || "").trim() || "46sBpbsEYnqnypBxZziZvMdyK2TWkjEfMHdX4AZFCgiw";
-export type Position = {
-  id: string;
-  symbol: string;
-  mint: string;
-  mode: "paper" | "live";
-  entryPrice: number;
-  amount: number;
-  costUsd: number;
-  openedAt: string;
-  entrySignature: string | null;
-  scoreAtEntry: number;
-};
+export type Position = import("./store").StoredPosition;
 
-let positions: Position[] = [];
-
-export function openPositions(): Position[] {
-  return positions.slice();
+export async function openPositions(): Promise<Position[]> {
+  return (await loadState()).positions;
 }
 export function riskInputFrom(bundle: TokenBundle): RiskInput {
   const f = new Map(bundle.facts.map((x) => [x.id, x]));
@@ -103,18 +91,19 @@ export type ScanResult = {
  * One full cycle. Positions are marked and exited first, so the exposure the
  * entry gates see is the exposure that actually exists.
  */
-export async function runCycle(policy: Policy = DEFAULT_POLICY): Promise<ScanResult> {
+export async function runCycle(policy: Policy = policyFromEnv()): Promise<ScanResult> {
   const at = new Date().toISOString();
   const usd = await solUsd().catch(() => null);
   const balance = await solBalance(AGENT_WALLET).catch(() => null);
 
-  await markPositions(usd, policy);
-  const exposureUsd = positions.reduce((s, p) => s + p.costUsd, 0);
+  const state = await loadState();
+  await markPositions(state, usd, policy);
+  const exposureUsd = state.positions.reduce((s, p) => s + p.costUsd, 0);
   const rows: ScanRow[] = [];
 
   for (const symbol of WATCHLIST) {
-    if (positions.some((p) => p.symbol === symbol)) {
-      const p = positions.find((x) => x.symbol === symbol)!;
+    if (state.positions.some((p) => p.symbol === symbol)) {
+      const p = state.positions.find((x) => x.symbol === symbol)!;
       rows.push({
         symbol,
         mint: p.mint,
@@ -205,7 +194,7 @@ export async function runCycle(policy: Policy = DEFAULT_POLICY): Promise<ScanRes
       });
 
       if (decision.action === "buy" && quote && price) {
-        await executeBuy(bundle, quote, price, assessment, positionUsd);
+        await executeBuy(state, bundle, quote, price, assessment, positionUsd);
       }
     } catch (e) {
       const message = e instanceof Error ? e.message : "Cycle failed.";
@@ -214,14 +203,11 @@ export async function runCycle(policy: Policy = DEFAULT_POLICY): Promise<ScanRes
     }
   }
 
-  return { at, mode: MODE, solUsd: usd, solBalance: balance, rows, policy };
+  const result: ScanResult = { at, mode: MODE, solUsd: usd, solBalance: balance, rows, policy };
+  state.lastScan = result;
+  await saveState(state);
+  return result;
 }
-let paperBalance: number | null = null;
-
-export function setPaperBalance(sol: number): void {
-  paperBalance = sol;
-}
-
 function keypair(): Keypair | null {
   const raw = (process.env.SOLANA_AGENT_KEYPAIR || "").trim();
   if (!raw) return null;
@@ -233,12 +219,19 @@ function keypair(): Keypair | null {
   }
 }
 
-async function executeBuy(bundle: TokenBundle, quote: Quote, price: number, assessment: Assessment, costUsd: number): Promise<void> {
+async function executeBuy(
+  state: AgentState,
+  bundle: TokenBundle,
+  quote: Quote,
+  price: number,
+  assessment: Assessment,
+  costUsd: number,
+): Promise<void> {
   const decimals = await tokenDecimals(bundle.mint!);
   const amount = Number(quote.outAmount) / 10 ** decimals;
 
   if (MODE !== "live") {
-    positions.push({
+    state.positions.push({
       id: Math.random().toString(36).slice(2, 10),
       symbol: bundle.symbol,
       mint: bundle.mint!,
@@ -250,6 +243,7 @@ async function executeBuy(bundle: TokenBundle, quote: Quote, price: number, asse
       entrySignature: null,
       scoreAtEntry: assessment.score,
     });
+    await saveState(state);
     await appendLog({ kind: "buy", symbol: bundle.symbol, mint: bundle.mint, title: "Paper buy " + bundle.symbol, detail: "Would have bought " + amount.toFixed(4) + " " + bundle.symbol + " for " + costUsd + " USD on " + quote.venue + " (" + quote.route.join(" > ") + ").", factIds: ["F1", "FV"], gateIds: [], signature: null, mode: "paper" });
     return;
   }
@@ -264,7 +258,7 @@ async function executeBuy(bundle: TokenBundle, quote: Quote, price: number, asse
     const tx = VersionedTransaction.deserialize(Buffer.from(built.transaction, "base64"));
     tx.sign([kp]);
     const signature = await connection().sendRawTransaction(tx.serialize(), { maxRetries: 3 });
-    positions.push({
+    state.positions.push({
       id: signature.slice(0, 10),
       symbol: bundle.symbol,
       mint: bundle.mint!,
@@ -276,6 +270,7 @@ async function executeBuy(bundle: TokenBundle, quote: Quote, price: number, asse
       entrySignature: signature,
       scoreAtEntry: assessment.score,
     });
+    await saveState(state);
     await appendLog({ kind: "buy", symbol: bundle.symbol, mint: bundle.mint, title: "Bought " + bundle.symbol, detail: "Spent " + costUsd + " USD of SOL for " + amount.toFixed(4) + " " + bundle.symbol + " through " + quote.venue + ".", factIds: ["F1", "FV"], gateIds: [], signature, mode: "live" });
   } catch (e) {
     const message = e instanceof Error ? e.message : "Swap failed.";
@@ -283,14 +278,14 @@ async function executeBuy(bundle: TokenBundle, quote: Quote, price: number, asse
   }
 }
 
-async function markPositions(usd: number | null, policy: Policy): Promise<void> {
-  for (const p of [...positions]) {
+async function markPositions(state: AgentState, usd: number | null, policy: Policy): Promise<void> {
+  for (const p of [...state.positions]) {
     const coin = await getCoin(p.symbol.toLowerCase()).catch(() => null);
     const current = Number(coin?.data?.market_data?.current_price?.usd ?? 0) || null;
     const verdict = evaluateExit({ entryPrice: p.entryPrice, openedAt: p.openedAt }, current, policy);
     if (!verdict.exit) continue;
-    positions = positions.filter((x) => x.id !== p.id);
-    if (usd && current) paperBalance = (paperBalance ?? 1) + (p.amount * current) / usd;
+    state.positions = state.positions.filter((x) => x.id !== p.id);
+    await saveState(state);
     await appendLog({ kind: "sell", symbol: p.symbol, mint: p.mint, title: "Closed " + p.symbol, detail: verdict.reason ?? "Closed by policy.", factIds: ["F1"], gateIds: [], signature: null, mode: p.mode });
   }
 }

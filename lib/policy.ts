@@ -45,6 +45,31 @@ export const DEFAULT_POLICY: Policy = {
 
 export const GRADE_ORDER = ["Unrated", "Avoid", "Caution", "Watch", "Clean"] as const;
 
+/**
+ * Risk appetite is a deployment choice, not a code change. Anything unset keeps
+ * the conservative default, and an unparseable value is ignored rather than
+ * silently widening the policy.
+ */
+function num(value: string | undefined, fallback: number): number {
+  const n = Number((value || "").trim());
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+function grade(value: string | undefined): Policy["minGrade"] {
+  const v = (value || "").trim();
+  return v === "Caution" || v === "Watch" ? v : "Watch";
+}
+
+export function policyFromEnv(env: Record<string, string | undefined> = process.env): Policy {
+  return {
+    ...DEFAULT_POLICY,
+    minGrade: grade(env.AGENT_MIN_GRADE),
+    maxPositionUsd: num(env.AGENT_MAX_POSITION_USD, DEFAULT_POLICY.maxPositionUsd),
+    maxExposureUsd: num(env.AGENT_MAX_EXPOSURE_USD, DEFAULT_POLICY.maxExposureUsd),
+    minSolReserve: num(env.AGENT_MIN_SOL_RESERVE, DEFAULT_POLICY.minSolReserve),
+  };
+}
+
 export type Gate = { id: string; ok: boolean; label: string; detail: string; factIds: string[] };
 
 export type EntryContext = {
