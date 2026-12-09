@@ -1,5 +1,5 @@
 import type { Finding, Severity } from "./types";
-import { pct, usd } from "./format";
+import { count, pct, usd } from "./format";
 
 export type RiskInput = {
   liquidityUsd: number | null;
@@ -13,6 +13,7 @@ export type RiskInput = {
   ageDays: number | null;
   volatility30d: number | null;
   holderCount: number | null;
+  anomalousSwaps: number | null;
   priceChange7d: number | null;
   priceChange30d: number | null;
 };
@@ -129,7 +130,7 @@ export function assess(r: RiskInput): Assessment {
     score -= 6;
     add(findings, "volatility", "medium", "Realised volatility is extreme",
       "Thirty-day annualised volatility is " + pct(r.volatility30d, 0) + ". Size positions accordingly.",
-      ["F19"]);
+      ["F18"]);
   }
 
   if (r.fdv && r.marketCap && r.fdv > 0) {
@@ -152,6 +153,22 @@ export function assess(r: RiskInput): Assessment {
     add(findings, "liquidity-absolute", "high", "Absolute liquidity is small",
       "There is " + usd(r.liquidityUsd) + " of pool liquidity in total, which one mid-sized wallet can move.",
       ["F10"]);
+  }
+
+  if (r.holderCount !== null && r.holderCount < 500) {
+    score -= 12;
+    add(findings, "holder-count", "high", "Almost no holders",
+      "Only " + count(r.holderCount) + " wallets hold this token. A market that thin cannot absorb a real position.",
+      ["F21"]);
+  } else if (r.holderCount !== null && r.holderCount >= 10_000) {
+    score += 2;
+  }
+
+  if (r.anomalousSwaps !== null && r.anomalousSwaps >= 3) {
+    score -= 6;
+    add(findings, "wash-trading", "medium", "Recent swaps are flagged as anomalous",
+      "Coingecko marks " + r.anomalousSwaps + " of the sampled swaps as anomalous, which usually means wash trading or self-dealing.",
+      ["F27"]);
   }
 
   score = Math.max(0, Math.min(100, Math.round(score)));

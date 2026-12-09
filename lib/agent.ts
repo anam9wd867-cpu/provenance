@@ -5,24 +5,35 @@ import {
   getCoin,
   marketChart,
   onchainPools,
+  onchainTrades,
   onchainTokenInfo,
   onchainTopHolders,
   searchCoins,
+  type CgError,
   type ChartPoint,
   type CoinDetail,
-  type CgError,
+  type OnchainPool,
 } from "./coingecko";
 import { getMintInfo, isValidAddress, cluster } from "./solana";
 import { cacheGet, cacheSet } from "./cache";
 import { assess } from "./risk";
 import { big, count, pct, short, usd } from "./format";
-import type { Fact, Holder, OnchainPool, SecurityFlag, SourceRef, TokenBundle } from "./types";
+import type { Fact, FlowSummary, Holder, SecurityFlag, SourceRef, TokenBundle } from "./types";
 
 const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const num = (v: unknown): number | null => {
   if (typeof v === "number") return Number.isFinite(v) ? v : null;
   if (typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v))) return Number(v);
   return null;
+};
+
+const minOf = (xs: (number | null)[]): number | null => {
+  const nums = xs.filter(isNum);
+  return nums.length > 0 ? Math.min(...nums) : null;
+};
+const maxOf = (xs: (number | null)[]): number | null => {
+  const nums = xs.filter(isNum);
+  return nums.length > 0 ? Math.max(...nums) : null;
 };
 
 const ADDRESS_RE = /[1-9A-HJ-NP-Za-km-z]{32,44}/;
@@ -207,6 +218,8 @@ export async function buildBundle(rawQuery: string): Promise<TokenBundle> {
   let liquidity: number | null = null;
   let top10: number | null = null;
   let ageDays: number | null = null;
+  let holderCount: number | null = null;
+  let flow: FlowSummary | null = null;
 
   if (mint) {
     const mintInfo = await getMintInfo(mint);
@@ -245,10 +258,11 @@ export async function buildBundle(rawQuery: string): Promise<TokenBundle> {
       }
     }
 
-    const [infoRes, poolRes, holderRes] = await Promise.all([
+    const [infoRes, poolRes, holderRes, tradeRes] = await Promise.all([
       onchainTokenInfo("solana", mint),
       onchainPools("solana", mint),
       onchainTopHolders("solana", mint),
+      onchainTrades("solana", mint),
     ]);
 
     if (!infoRes && !poolRes && !holderRes) {
@@ -257,35 +271,34 @@ export async function buildBundle(rawQuery: string): Promise<TokenBundle> {
 
     if (infoRes) {
       const attrs = infoRes.data;
-      const reserve = num(attrs?.total_reserve_in_usd);
-      if (reserve !== null) {
-        liquidity = reserve;
-        push("F10", "Pool liquidity", usd(reserve), reserve, infoRes.endpoint, infoRes.url);
+      holderCount = num(attrs?.holders?.count);
+      const dist = attrs?.holders?.distribution_percentage;
+      const top10Dist = num(dist?.top_10);
+      if (holderCount !== null) {
+        push("F21", "Holders", count(holderCount), holderCount, infoRes.endpoint, infoRes.url);
       }
+      if (top10Dist !== null && top10Dist > 0) {
+        push("F22", "Top-ten share (indexed)", pct(top10Dist) + " of supply", top10Dist, infoRes.endpoint, infoRes.url);
+      }
+      const score = num(attrs?.gt_score);
+      if (score !== null) push("F23", "GT trust score", big(score), score, infoRes.endpoint, infoRes.url);
     }
 
-    if (poolRes && poolRes.data.length > 0) {
-      const raw = poolRes.data as any[];
-      pools = raw.slice(0, 5).map((p) => {
-        const a = p?.attributes ?? p ?? {};
-        return {
-          name: a.name ?? "Unknown pool",
-          dex: a.dex ?? (p?.relationships?.dex?.data?.id ?? "unknown"),
-          reserveUsd: num(a.reserve_in_usd),
-          priceUsd: num(a.base_token_price_usd),
-          createdAt: a.pool_created_at ?? null,
-        };
-      });
-      const totalReserve = pools.reduce((sum, p) => sum + (p.reserveUsd ?? 0), 0);
-      if (liquidity === null && totalReserve > 0) {
-        liquidity = totalReserve;
-        push("F10", "Pool liquidity", usd(totalReserve), totalReserve, poolRes.endpoint, poolRes.url);
+    if (poolRes && poolRes.data.pools.length > 0) {
+      const page = poolRes.data;
+      if (page.truncated) {
+        warnings.push("Only the deepest pool pages were sampled; liquidity is a floor, not a total.");
       }
-      const biggest = [...pools].sort((a, b) => (b.reserveUsd ?? 0) - (a.reserveUsd ?? 0))[0];
+      pools = page.pools.slice(0, 5);
+      if (page.totalReserve > 0) {
+        liquidity = page.totalReserve;
+        push("F10", "Pool liquidity", usd(page.totalReserve), page.totalReserve, poolRes.endpoint, poolRes.url);
+      }
+      const biggest = page.pools[0];
       if (biggest?.reserveUsd) {
         push("F19", "Largest pool", biggest.name + " holds " + usd(biggest.reserveUsd), biggest.reserveUsd, poolRes.endpoint, poolRes.url);
       }
-      const oldest = pools
+      const oldest = page.pools
         .map((p) => (p.createdAt ? Date.parse(p.createdAt) : NaN))
         .filter((t) => Number.isFinite(t))
         .sort((a, b) => a - b)[0];
@@ -293,8 +306,7 @@ export async function buildBundle(rawQuery: string): Promise<TokenBundle> {
     }
 
     if (holderRes && holderRes.data.length > 0) {
-      const raw = holderRes.data as any[];
-      holders = raw.slice(0, 10).map((h) => ({
+      holders = holderRes.data.slice(0, 10).map((h): Holder => ({
         address: h?.address ?? h?.holder_address ?? "",
         percent: num(h?.percentage) ?? (num(h?.share) !== null ? num(h.share)! * 100 : null),
         valueUsd: num(h?.holding_value_in_usd) ?? num(h?.value),
@@ -305,6 +317,65 @@ export async function buildBundle(rawQuery: string): Promise<TokenBundle> {
         push("F11", "Top-ten holders", pct(sum) + " of supply", sum, holderRes.endpoint, holderRes.url);
       }
     }
+
+    if (tradeRes && tradeRes.data.length > 0) {
+      const trades = tradeRes.data;
+      const buys = trades.filter((t) => t.side === "buy");
+      const sells = trades.filter((t) => t.side === "sell");
+      const buyVol = buys.reduce((s, t) => s + (t.volumeUsd ?? 0), 0);
+      const sellVol = sells.reduce((s, t) => s + (t.volumeUsd ?? 0), 0);
+      const wallets = new Set(trades.map((t) => t.from).filter(Boolean));
+      const anomalous = trades.filter((t) => t.anomalous).length;
+      const newest = trades
+        .map((t) => Date.parse(t.at))
+        .filter((t) => Number.isFinite(t))
+        .sort((x, y) => y - x)[0];
+
+      flow = {
+        trades: trades.length,
+        wallets: wallets.size,
+        buys: buys.length,
+        sells: sells.length,
+        buyVolumeUsd: buyVol,
+        sellVolumeUsd: sellVol,
+        anomalous,
+        newestAt: Number.isFinite(newest) ? new Date(newest).toISOString() : null,
+        endpoint: tradeRes.endpoint,
+        url: tradeRes.url,
+      };
+
+      push(
+        "F24",
+        "Recent flow",
+        "bought " + usd(buyVol) + " / sold " + usd(sellVol),
+        buyVol - sellVol,
+        tradeRes.endpoint,
+        tradeRes.url,
+      );
+      push(
+        "F25",
+        "Trades sampled",
+        trades.length + " swaps from " + wallets.size + " wallets",
+        trades.length,
+        tradeRes.endpoint,
+        tradeRes.url,
+      );
+      if (Number.isFinite(newest)) {
+        const minutes = Math.max(0, Math.round((Date.now() - newest) / 60_000));
+        push(
+          "F26",
+          "Latest large swap",
+          minutes < 90 ? minutes + " minutes ago" : Math.round(minutes / 60) + " hours ago",
+          minutes,
+          tradeRes.endpoint,
+          tradeRes.url,
+        );
+      }
+      if (anomalous > 0) {
+        push("F27", "Flagged swaps", String(anomalous) + " of " + trades.length, anomalous, tradeRes.endpoint, tradeRes.url);
+      }
+    }
+
   } else {
     warnings.push("No Solana mint found for this asset, so onchain checks were skipped.");
   }
@@ -364,7 +435,8 @@ export async function buildBundle(rawQuery: string): Promise<TokenBundle> {
     drawdownFromAth: drawdown,
     ageDays,
     volatility30d: vol30,
-    holderCount: null,
+    holderCount,
+    anomalousSwaps: flow ? flow.anomalous : null,
     priceChange7d: ch7,
     priceChange30d: ch30,
   });
@@ -385,10 +457,10 @@ export async function buildBundle(rawQuery: string): Promise<TokenBundle> {
     pools,
     holders,
     security,
+    flow,
     warnings,
     fetchedAt: now,
   };
   if (bundle.facts.length >= 3) cacheSet(cacheKey, bundle, 90_000);
   return bundle;
 }
-

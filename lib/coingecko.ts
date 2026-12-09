@@ -152,14 +152,24 @@ export async function categoryMarkets(category: string): Promise<CgResult<Market
 
 // ---------- onchain (GeckoTerminal-style endpoints on the Coingecko API) ----------
 
-function nibble(raw: any): any {
-  if (raw && raw.data && !Array.isArray(raw.data)) {
-    const d = raw.data;
-    if (d.attributes) return d.attributes;
-    return d;
-  }
-  return raw;
+// The onchain payload nests real attributes under data.attributes and spreads the
+// rest of the response (relationships, id, type) alongside them. Reading only
+// data.attributes silently loses pools, dex ids and holder counts, so flatten
+// the two levels instead of picking one.
+function flatten(raw: any): any {
+  if (!raw || typeof raw !== "object") return raw;
+  if (Array.isArray(raw)) return raw;
+  const attrs = raw.attributes && typeof raw.attributes === "object" ? raw.attributes : raw;
+  if (raw.attributes && typeof raw.attributes === "object") return { ...raw, ...raw.attributes };
+  const inner = raw.data;
+  if (inner && typeof inner === "object" && !Array.isArray(inner)) return flatten(inner);
+  return attrs;
 }
+
+export type HolderDistribution = {
+  count?: number;
+  distribution_percentage?: { top_10?: string; ["11_20"]?: string; ["21_40"]?: string; rest?: string };
+};
 
 export type OnchainInfo = {
   address?: string;
@@ -173,58 +183,148 @@ export type OnchainInfo = {
   market_cap_usd?: string | number | null;
   total_reserve_in_usd?: string | number | null;
   volume_usd?: { h1?: string; h6?: string; h24?: string };
+  holders?: HolderDistribution;
+  categories?: { id?: string; name?: string }[];
+  gt_score?: number | null;
+  gt_verified?: boolean;
+  is_honeypot?: boolean | string;
 };
 
 export async function onchainTokenInfo(network: string, address: string): Promise<CgResult<OnchainInfo> | null> {
   const p = "/onchain/networks/" + network + "/tokens/" + address + "/info";
   try {
     const res = await cg<any>(p, { retries: 1 });
-    return { ...res, data: nibble(res.data) as OnchainInfo };
+    return { ...res, data: flatten(res.data) as OnchainInfo };
   } catch {
     return null;
   }
 }
 
-export type OnchainPoolRaw = {
-  id?: string;
-  attributes?: {
-    name?: string;
-    address?: string;
-    base_token_price_usd?: string;
-    reserve_in_usd?: string;
-    pool_created_at?: string | null;
-    fdv_usd?: string;
-    market_cap_usd?: string;
-    volume_usd?: { h24?: string };
-    relationships?: unknown;
-    dex?: string;
-  };
+export type OnchainPool = {
+  name: string;
+  dex: string;
+  reserveUsd: number | null;
+  createdAt: string | null;
+  transactions24h: number | null;
 };
 
-export async function onchainPools(network: string, address: string): Promise<CgResult<OnchainPoolRaw[]> | null> {
-  const p = "/onchain/networks/" + network + "/tokens/" + address + "/pools?page=1&sort=h24_volume_usd_desc";
-  try {
-    const res = await cg<any>(p, { retries: 1 });
-    const list: any[] = Array.isArray(res.data?.data) ? res.data.data : [];
-    return { ...res, data: list };
-  } catch {
-    return null;
+type PoolPage = { pools: OnchainPool[]; totalReserve: number; truncated: boolean };
+
+function readPools(res: CgResult<any>): PoolPage {
+  const list: any[] = Array.isArray(res.data?.data) ? res.data.data : [];
+  const pools: OnchainPool[] = [];
+  for (const raw of list) {
+    const a = raw?.attributes ?? {};
+    pools.push({
+      name: a?.name ?? "Unknown pool",
+      dex: raw?.relationships?.dex?.data?.id ?? a?.dex ?? "unknown",
+      reserveUsd: toNumber(a?.reserve_in_usd),
+      createdAt: a?.pool_created_at ?? null,
+      transactions24h: toNumber(a?.transactions?.h24?.buys) !== null
+        ? (toNumber(a.transactions.h24.buys) ?? 0) + (toNumber(a.transactions.h24.sells) ?? 0)
+        : null,
+    });
   }
+  const totalReserve = pools.reduce((sum, p) => sum + (p.reserveUsd ?? 0), 0);
+  return { pools, totalReserve, truncated: list.length === 20 };
 }
 
-export type TopHolderRaw = { address?: string; value?: string; percentage?: string; holding_value_in_usd?: string };
+/**
+ * Liquidity needs the whole pool set, not the first page. A single page of
+ * twenty pools misses the deep Raydium pools that sit further down the
+ * ranking, which understates the number by two orders of magnitude.
+ */
+export async function onchainPools(network: string, address: string, maxPages = 5): Promise<CgResult<PoolPage> | null> {
+  const pages: CgResult<any>[] = [];
+  try {
+    for (let page = 1; page <= maxPages; page++) {
+      const p = "/onchain/networks/" + network + "/tokens/" + address + "/pools?page=" + page + "&sort=h24_volume_usd_desc";
+      const res = await cg<any>(p, { retries: 1 });
+      pages.push(res);
+      const size = Array.isArray(res.data?.data) ? res.data.data.length : 0;
+      if (size < 20) break;
+    }
+  } catch {
+    if (pages.length === 0) return null;
+  }
+  const merged: PoolPage = { pools: [], totalReserve: 0, truncated: pages.length > 0 && pages[pages.length - 1].data?.data?.length === 20 };
+  for (const res of pages) {
+    const read = readPools(res);
+    merged.pools.push(...read.pools);
+    merged.totalReserve += read.totalReserve;
+    merged.truncated = read.truncated;
+  }
+  merged.pools.sort((a, b) => (b.reserveUsd ?? 0) - (a.reserveUsd ?? 0));
+  const first = pages[0] ?? { endpoint: "/onchain/networks/" + network + "/tokens/" + address + "/pools", url: API_ROOT };
+  return {
+    data: merged,
+    endpoint: first.endpoint.split("?")[0] + "?pages=1.." + pages.length,
+    url: first.url,
+  };
+}
+
+export type TopHolderRaw = {
+  address?: string;
+  holder_address?: string;
+  value?: string;
+  share?: string;
+  percentage?: string;
+  holding_value_in_usd?: string;
+};
 
 export async function onchainTopHolders(network: string, address: string): Promise<CgResult<TopHolderRaw[]> | null> {
   const p = "/onchain/networks/" + network + "/tokens/" + address + "/top_holders?holders=10";
   try {
     const res = await cg<any>(p, { retries: 1 });
-    const body = res.data?.data;
-    const raw = body?.attributes ?? body;
-    const list: any[] = Array.isArray(raw) ? raw : Array.isArray(raw?.holders) ? raw.holders : [];
+    const flat = flatten(res.data);
+    const list: any[] = Array.isArray(flat) ? flat : Array.isArray(flat?.holders) ? flat.holders : [];
     return { ...res, data: list };
   } catch {
     return null;
   }
+}
+
+/**
+ * Recent swaps. This is the only window into who is actually trading: a handful
+ * of large trades next to a thin pool is a different token from one with broad flow.
+ */
+export type Trade = {
+  side: string;
+  volumeUsd: number | null;
+  from: string;
+  dex: string;
+  at: string;
+  anomalous: boolean;
+};
+
+export async function onchainTrades(network: string, address: string, minUsd = 1000): Promise<CgResult<Trade[]> | null> {
+  const p = "/onchain/networks/" + network + "/tokens/" + address + "/trades?trade_volume_in_usd_greater_than=" + minUsd;
+  try {
+    const res = await cg<any>(p, { retries: 1 });
+    const rows: any[] = Array.isArray(res.data?.data) ? res.data.data : [];
+    const trades = rows
+      .map((r) => {
+        const a = r?.attributes ?? {};
+        return {
+          side: String(a?.kind ?? "trade"),
+          volumeUsd: toNumber(a?.volume_in_usd),
+          from: String(a?.tx_from_address ?? ""),
+          dex: String(a?.pool_dex ?? ""),
+          at: String(a?.block_timestamp ?? ""),
+          anomalous: a?.is_anomalous === true,
+        };
+      })
+      .filter((t) => t.volumeUsd !== null);
+    return { ...res, data: trades };
+  } catch {
+    return null;
+  }
+}
+
+function toNumber(v: unknown): number | null {
+  if (typeof v === "number") return Number.isFinite(v) ? v : null;
+  if (typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v))) return Number(v);
+  return null;
 }
 
 export async function coinByContract(platform: string, address: string): Promise<CoinDetail | null> {

@@ -22,7 +22,8 @@ export function writeMemo(bundle: TokenBundle): Memo {
     drawdownFromAth: facts.get("F8")?.raw ?? null,
     ageDays: facts.get("F14")?.raw ?? null,
     volatility30d: facts.get("F18")?.raw ?? null,
-    holderCount: null,
+    holderCount: facts.get("F21")?.raw ?? null,
+    anomalousSwaps: facts.get("F27")?.raw ?? null,
     priceChange7d: facts.get("F6")?.raw ?? null,
     priceChange30d: facts.get("F7")?.raw ?? null,
   });
@@ -107,8 +108,11 @@ export function writeMemo(bundle: TokenBundle): Memo {
     if (has("F10")) lines.push("Pool liquidity across Solana venues totals " + at("F10") + ".");
     if (has("F16")) lines.push("That is " + at("F16") + " of market cap, the number that decides how much size the book can absorb.");
     if (has("F11")) lines.push("The ten largest holders own " + at("F11") + ".");
+    if (has("F21")) lines.push("The holder base is " + at("F21") + " wallets wide.");
     if (has("F15")) lines.push("Turnover runs at " + at("F15") + ".");
     if (has("F18")) lines.push("Realised volatility is " + at("F18") + ".");
+    if (has("F24")) lines.push("Among recent large swaps, " + at("F24") + ".");
+    if (has("F27")) lines.push("Coingecko flags " + at("F27") + " as anomalous.");
     if (lines.length > 0) sections.push({ heading: "Liquidity and holders", body: lines.join(" ") });
   }
 
@@ -138,11 +142,13 @@ export function writeMemo(bundle: TokenBundle): Memo {
   // 7. Method
   {
     const sources = bundle.sources.length;
+    const caveats = bundle.warnings.length > 0 ? " Known gaps: " + bundle.warnings.join(" ") : "";
     sections.push({
       heading: "Method",
       body:
         "Every figure in this memo is a field returned by the CoinGecko API or read directly from the Solana blockchain at the timestamp below; the bracketed markers link to the exact endpoint that produced the number. The score is a fixed, published rule set, not a model guess. " +
-        (sources > 0 ? "This memo draws on " + sources + " distinct endpoint response" + (sources === 1 ? "" : "s") + "." : ""),
+        (sources > 0 ? "This memo draws on " + sources + " distinct endpoint response" + (sources === 1 ? "" : "s") + "." : "") +
+        caveats,
     });
   }
 

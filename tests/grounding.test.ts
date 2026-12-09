@@ -29,6 +29,7 @@ function bundleWith(facts: Fact[]): TokenBundle {
     pools: [],
     holders: [],
     security: [],
+    flow: null,
     warnings: [],
     fetchedAt: now,
   };
@@ -85,6 +86,7 @@ test("live mint authority produces a high-severity finding", () => {
     ageDays: 400,
     volatility30d: 80,
     holderCount: null,
+    anomalousSwaps: 0,
     priceChange7d: 1,
     priceChange30d: 2,
   });
