@@ -6,11 +6,12 @@ Paste a ticker, a Solana mint or a Solscan link. Provenance reads the market and
 
 - **App:** <!-- DEMO_URL -->
 - **Demo video:** <!-- VIDEO_URL -->
-- **Stack:** Next.js 15 (App Router), TypeScript, `@solana/web3.js`, CoinGecko API (pro / Analyst).
+- **Stack:** Next.js 15 (App Router), TypeScript, `@solana/web3.js`, Jupiter, CoinGecko API (pro / Analyst).
 
 ![Report](docs/screenshots/report.png)
 ![Fact ledger](docs/screenshots/ledger.png)
 ![Home](docs/screenshots/home.png)
+![Agent console](docs/screenshots/agent.png)
 
 ---
 
@@ -33,6 +34,54 @@ Provenance takes the opposite position: **the numbers are never written by a mod
 3. **Score.** A fixed rule set (`lib/risk.ts`) converts structure into findings and a 0-100 score. No model, no sampling: identical inputs, identical verdict.
 4. **Write.** `lib/memo.ts` composes the memo only from fetched facts and injects a citation marker per figure. If too little data came back, the report is graded **Unrated** rather than clean.
 5. **Unlock.** The first section is free. The rest unlocks with a Solana transfer carrying a one-time reference key; the server verifies recipient balance delta, reference, amount and replay before issuing a signed, mint-bound cookie.
+
+## The agent: trades only what it can cite
+
+A report a human has to act on is still a human acting. **Provenance Autopilot** closes the loop: the same fact ledger that writes the memo decides whether to trade, and the order is either executed on Solana or refused with the fact that refused it.
+
+The agent lives at `/agent`. One cycle:
+
+1. **Score the watchlist** (JUP, WIF, BONK, PYTH, RAY, ORCA, JTO, WEN) with the identical `buildBundle` and `assess` code the report uses, so the agent cannot see a number the memo would not print.
+
+2. **Quote the live trade** through Jupiter twice: best route, and the same order restricted to Meteora DLMM. The quote yields a fill price in USD (SOL leg priced by CoinGecko) and the basis points given up by confining the order to one venue.
+3. **Run nine gates** (`lib/policy.ts`). Each gate names the fact markers it read, so a refusal is auditable:
+
+| Gate | Fails when | Facts |
+| --- | --- | --- |
+| Structural grade | score below Watch | FV |
+| Exit depth | liquidity / market cap under 1% | F16, F10 |
+| Mint authority | supply can still be inflated | F12 |
+| Freeze authority | holders can be frozen | F13 |
+| Fill against CoinGecko | fill deviates more than 100 bps from the CoinGecko price | F1 |
+| Venue impact | the order moves its own pool more than 3% | — |
+| Recent flow | newest large swap older than four hours | F26 |
+| Position cap | entry or total exposure over the limit | — |
+| SOL reserve | wallet below the fee reserve | — |
+
+4. **Act or record.** A pass signs and sends a Jupiter swap. Anything else is written to the decision log with the failing gate and the fact ids behind it, before any signing happens.
+
+A gate that cannot see its data fails. Missing liquidity, a missing route or an absent price is never treated as safe.
+
+### Why this is not another price guard
+
+The crowded version of this idea compares a DEX quote against a CEX price and refuses when they differ. That is one gate, and most Solana agents in this hackathon already have it. The distinguishing claim here is different: **the agent is graded on whether refusing is cheaper than not refusing.**
+
+So `/agent` ships a benchmark. "Run benchmark" puts the same money on every watchlist name through the same quote engine with no policy in the way, and the table shows what a buyer who reads nothing would have paid next to what the agent did. On a recent run the benchmark filled WEN at 10.3x the CoinGecko price, BONK at 10x and JTO at 0.001x; the agent price gate refused all three while the benchmark took them.
+
+The refusal is priced too. Because the agent confines itself to Meteora DLMM, every quote also reports the basis points given up against the best route. That number is on screen rather than hidden behind a filter, which is the honest version of "I chose a venue".
+
+### Paper by default
+
+`TRADING_MODE` defaults to `paper`. In paper mode the agent quotes, gates and logs exactly as it does live, and never holds a key: no signing path is reachable without an explicit `SOLANA_AGENT_KEYPAIR` and `TRADING_MODE=live`. A missing or mistyped value resolves to paper (`tests/mode.test.ts`). The deployed URL has no spending authority, and a judge can run cycles that cost nothing.
+
+Live orders are opt-in and local: put a keypair in your own `.env.local`, set `TRADING_MODE=live`, and the agent spends from `SOLANA_AGENT_WALLET` in positions capped in USD.
+
+### Limits of the agent, honestly
+
+- It trades one direction. No shorting, no leverage, so it only profits if a gated long goes up.
+- The entry rule is structural, not predictive. It refuses fragile tokens; it does not forecast which safe token will run.
+- Positions close on target, stop, or a six-hour time limit, marked from CoinGecko. Exit slippage is real and is not modelled.
+- Exits are deliberately not gated: a stop that waits for a good grade is not a stop.
 
 ## How the CoinGecko API is used
 

@@ -360,16 +360,45 @@ export async function buildBundle(rawQuery: string): Promise<TokenBundle> {
         tradeRes.endpoint,
         tradeRes.url,
       );
-      if (Number.isFinite(newest)) {
-        const minutes = Math.max(0, Math.round((Date.now() - newest) / 60_000));
+      const newestMinutes = Number.isFinite(newest) ? Math.max(0, Math.round((Date.now() - newest) / 60_000)) : null;
+      if (newestMinutes !== null) {
         push(
           "F26",
           "Latest large swap",
-          minutes < 90 ? minutes + " minutes ago" : Math.round(minutes / 60) + " hours ago",
-          minutes,
+          newestMinutes < 90 ? newestMinutes + " minutes ago" : Math.round(newestMinutes / 60) + " hours ago",
+          newestMinutes,
           tradeRes.endpoint,
           tradeRes.url,
         );
+      }
+
+      // A quiet tape at the $1k cut-off is not the same as a quiet tape. If the
+      // sampled swaps are all old, retry at a lower cut-off so the agent can tell
+      // "thin but alive" from "nobody is trading".
+      if (newestMinutes === null || newestMinutes > 120) {
+        const quieter = await onchainTrades("solana", mint, 100).catch(() => null);
+        const quietNewest = (quieter?.data ?? [])
+          .map((t) => Date.parse(t.at))
+          .filter((t) => Number.isFinite(t))
+          .sort((x, y) => y - x)[0];
+        if (Number.isFinite(quietNewest)) {
+          const minutes = Math.max(0, Math.round((Date.now() - quietNewest) / 60_000));
+          if (newestMinutes === null || minutes < newestMinutes) {
+            const idx = facts.findIndex((f) => f.id === "F26");
+            const display = minutes < 90 ? minutes + " minutes ago" : Math.round(minutes / 60) + " hours ago";
+            const fact = {
+              id: "F26",
+              label: "Latest swap over $100",
+              display,
+              raw: minutes,
+              endpoint: quieter!.endpoint,
+              url: quieter!.url,
+              fetchedAt: now,
+            };
+            if (idx >= 0) facts[idx] = fact;
+            else facts.push(fact);
+          }
+        }
       }
       if (anomalous > 0) {
         push("F27", "Flagged swaps", String(anomalous) + " of " + trades.length, anomalous, tradeRes.endpoint, tradeRes.url);

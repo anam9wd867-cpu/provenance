@@ -27,7 +27,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               <span>due diligence</span>
             </Link>
             <div className="navlinks">
-              <a href="https://github.com" target="_blank" rel="noreferrer">Repo</a>
+              <Link href="/agent">Agent</Link>
+              <a href="https://github.com/anam9wd867-cpu/provenance" target="_blank" rel="noreferrer">Repo</a>
               <a href="https://www.coingecko.com/en/api" target="_blank" rel="noreferrer">CoinGecko API</a>
             </div>
           </nav>
