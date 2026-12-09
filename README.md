@@ -63,13 +63,15 @@ A gate that cannot see its data fails. Missing liquidity, a missing route or an 
 
 ### Why this is not another price guard
 
-The crowded version of this idea compares a DEX quote against a CEX price and refuses when they differ. That is one gate, and most Solana agents in this hackathon already have it. Run this agent on the current watchlist and the price gate is not what refuses trades: seven of eight fills land within about 1% of the CoinGecko price. The refusals come from the structure — a live mint authority, liquidity under 1% of market cap, a Caution score. **The price gate is the last line, not the argument.**
+The crowded version of this idea compares a DEX quote against a CEX price and refuses when they differ. That is one gate, and most Solana agents in this hackathon already have it. In the benchmark run on 9 December 2026, seven of the eight fills landed within 1% of the CoinGecko price, and the one that did not was WIF — the venue case below. So the price gate is not what refuses these trades: the refusals come from the structure — a live mint authority, liquidity under 1% of market cap, a Caution score. **The price gate is the last line, not the argument.**
 
 The interesting number is the one the gate does catch. WIF quotes 17.3% above its CoinGecko price through Meteora DLMM while the same order on the best route costs 15.1% less: the venue the agent confined itself to is the expensive part. So every quote reports the basis points given up against the best route, on screen, and the policy refuses the order rather than hiding the choice behind a `dexes` filter.
 
 ### The benchmark
 
 "Run benchmark" puts the same money on every watchlist name through the same quote engine with no policy in the way, and the table shows what a buyer who reads nothing would have paid next to what the agent did. That is the claim the agent is graded on: **refusing has to be cheaper than not refusing**, and the comparison is on screen rather than asserted.
+
+No `dexes` filter is applied to the benchmark, on purpose: the point is to see the whole book, including the venues the policy refuses on cost. The gaps move with the book, so a judge's numbers will not match this table to the basis point; the shape holds.
 
 ### A bug this design caught
 
